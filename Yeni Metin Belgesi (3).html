@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <title>WC PANİK: Yüksek Sesli Gerilim</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #050505; font-family: 'Arial Black', sans-serif; cursor: none; }
+        canvas { display: block; background: radial-gradient(circle, #1a1a1a 0%, #050505 100%); }
+        
+        #ui { 
+            position: absolute; bottom: 30px; left: 30px; color: white; 
+            background: rgba(0, 0, 0, 0.9); padding: 20px; border: 3px solid #ff0000; 
+            border-radius: 25px; pointer-events: none; width: 280px; 
+            box-shadow: 0 0 25px rgba(255,0,0,0.2); z-index: 5; 
+        }
+        
+        #bladder-bar { width: 100%; height: 18px; background: #222; border: 2px solid #fff; border-radius: 15px; overflow: hidden; margin: 10px 0; }
+        #bladder-fill { width: 0%; height: 100%; background: linear-gradient(90deg, #00ff00, #ffff00, #ff0000); }
+        
+        .stat-line { display: flex; justify-content: space-between; margin-bottom: 2px; }
+        .stat-label { color: #888; font-size: 13px; }
+        .stat-value { color: #ff0000; font-size: 18px; }
+        #score-val { color: #00ff00; }
+        #player-name-ui { color: #3498db; font-size: 14px; text-transform: uppercase; }
+        
+        #msg { 
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); 
+            color: #ff0000; font-size: 40px; text-align: center; display: none; 
+            background: rgba(0,0,0,0.98); padding: 40px; border: 8px solid #ff0000; 
+            border-radius: 50px; z-index: 10; text-transform: uppercase; 
+            box-shadow: 0 0 100px rgba(255,0,0,0.8); width: 85%; max-width: 600px;
+        }
+
+        #leaderboard {
+            margin-top: 20px; font-size: 16px; color: #fff; text-align: left;
+            border-top: 2px solid #333; padding-top: 15px;
+        }
+        .lb-entry { display: flex; justify-content: space-between; padding: 3px 10px; border-radius: 5px; }
+        .lb-entry:nth-child(odd) { background: rgba(255,255,255,0.05); }
+        .lb-rank { color: #ffeb3b; width: 30px; }
+        .lb-name { flex-grow: 1; }
+        .lb-score { color: #00ff00; font-family: monospace; }
+        .current-p { background: rgba(0, 255, 0, 0.2) !important; border: 1px solid #00ff00; }
+
+        #controls-hint { margin-top: 10px; font-size: 11px; color: #666; text-align: center; }
+        
+        #pause-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.7); display: none; justify-content: center;
+            align-items: center; z-index: 20; backdrop-filter: blur(5px);
+        }
+        .pause-text { 
+            color: white; font-size: 60px; text-shadow: 0 0 20px #ff0000; 
+            border: 4px solid white; padding: 20px 50px; border-radius: 20px;
+        }
+
+        /* Başlatma uyarısı */
+        #start-prompt {
+            position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+            background: #ffeb3b; color: #000; padding: 5px 15px; border-radius: 5px;
+            font-size: 12px; font-weight: bold; z-index: 100;
+        }
+    </style>
+</head>
+<body onclick="initAudio()" onkeydown="initAudio()">
+
+<div id="start-prompt">SESİN AKTİF OLMASI İÇİN EKRANA BİR KEZ TIKLA VEYA BİR TUŞA BAS!</div>
+
+<div id="ui">
+    <div class="stat-line"><span id="player-name-ui">BEKLENİYOR...</span></div>
+    <div class="stat-line"><span class="stat-label">CAN:</span><span id="lives-val">❤️❤️❤️</span></div>
+    <div class="stat-line"><span class="stat-label">BÖLÜM:</span><span id="lvl">1</span></div>
+    <div class="stat-line"><span class="stat-label">SKOR:</span><span id="score-val">0</span></div>
+    <div id="bladder-bar"><div id="bladder-fill"></div></div>
+    <div id="controls-hint">OK TUŞLARI: HAREKET | SHIFT: DEPAR | P: DURDUR</div>
+</div>
+
+<div id="pause-overlay"><div class="pause-text">OYUN DURDURULDU</div></div>
+<div id="msg"></div>
+<canvas id="gameCanvas"></canvas>
+
+<script>
+window.onload = function() {
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+    const bladderFill = document.getElementById("bladder-fill");
+    const lvlText = document.getElementById("lvl");
+    const scoreText = document.getElementById("score-val");
+    const livesText = document.getElementById("lives-val");
+    const nameTextUI = document.getElementById("player-name-ui");
+    const msg = document.getElementById("msg");
+    const pauseOverlay = document.getElementById("pause-overlay");
+    const startPrompt = document.getElementById("start-prompt");
+
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    let playerName = prompt("Paniğe Hazır Mısın? Adını Yaz:", "Oyuncu" + Math.floor(Math.random()*100));
+    if (!playerName || playerName.trim() === "") playerName = "İsimsiz";
+    playerName = playerName.substring(0, 12);
+    nameTextUI.innerText = playerName;
+
+    let level = 1, totalScore = 0, lives = 3, gameOver = false, isPaused = false, keys = {};
+    let player = { x: 80, y: 80, size: 24, speed: 7.5 };
+    let bladder = 0;
+    let currentWalls = [], currentDefenders = [], currentTarget = { x: 0, y: 0, size: 60 };
+    let lcg_seed = 1;
+
+    function seededRandom() {
+        lcg_seed = (lcg_seed * 1664525 + 1013904223) % 4294967296;
+        return lcg_seed / 4294967296;
+    }
+
+    // --- SES SİSTEMİ (YÜKSELTİLMİŞ) ---
+    let audioCtx = null, musicLoop = null, audioStarted = false;
+
+    function initAudio() {
+        if (audioStarted) return;
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        audioStarted = true;
+        startPrompt.style.display = "none";
+        playMusic();
+    }
+    window.initAudio = initAudio;
+
+    function playSound(freq, type, duration, vol) {
+        if (!audioCtx || isPaused || gameOver) return;
+        try {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            
+            // Volüm daha yüksek ve net
+            gain.gain.setValueAtTime(vol * 2.5, audioCtx.currentTime); 
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+            
+            osc.start();
+            osc.stop(audioCtx.currentTime + duration);
+        } catch(e) {}
+    }
+
+    function playMusic() {
+        if (gameOver || isPaused) return;
+        // Tempo mesane doldukça hızlanır
+        let tempo = Math.max(0.12, 0.45 - (bladder / 250));
+        // Daha belirgin gerilim tonu (Sawtooth)
+        let pitch = 60 + (bladder / 3) + (level * 2); 
+        playSound(pitch, 'sawtooth', 0.15, 0.15); 
+        musicLoop = setTimeout(playMusic, tempo * 1000);
+    }
+
+    const soundFX = {
+        goal: () => { playSound(523, 'square', 0.3, 0.2); setTimeout(()=>playSound(659,'square',0.4,0.2), 100); },
+        life: () => { playSound(440, 'sine', 0.3, 0.2); setTimeout(()=>playSound(880,'sine',0.5,0.2), 150); },
+        hit: () => playSound(80, 'sawtooth', 0.6, 0.4),
+        fail: () => { playSound(120,'sawtooth',0.5,0.5); setTimeout(()=>playSound(40,'sawtooth',1.0,0.6), 200); }
+    };
+
+    function saveAndGetTopScores(newScore) {
+        let scores = JSON.parse(localStorage.getItem("wc_panic_scores") || "[]");
+        scores.push({ name: playerName, score: newScore, date: Date.now() });
+        scores.sort((a, b) => b.score - a.score);
+        scores = scores.slice(0, 10);
+        localStorage.setItem("wc_panic_scores", JSON.stringify(scores));
+        return scores;
+    }
+
+    function generateLayout(lvl) {
+        lcg_seed = lvl * 12345; 
+        currentWalls = []; currentDefenders = [];
+        let wallCount = 6 + Math.min(lvl, 15);
+        for (let i = 0; i < wallCount; i++) {
+            let w = { x: 200 + seededRandom()*(canvas.width-400), y: seededRandom()*(canvas.height-150), w: 80+seededRandom()*120, h: 80+seededRandom()*120, r: 35 };
+            if (isColliding({x:80, y:80, size:120}, w)) { i--; continue; }
+            currentWalls.push(w);
+        }
+        let defCount = 1 + Math.floor(lvl / 3);
+        for (let i = 0; i < defCount; i++) {
+            currentDefenders.push({ x: 300+seededRandom()*(canvas.width-600), y: seededRandom()*(canvas.height-150), size: 35, speedY: (4.5 + lvl * 0.55) * (seededRandom()>0.5?1:-1), currentY: 0 });
+            currentDefenders[i].currentY = currentDefenders[i].y;
+        }
+        let safe = false;
+        while(!safe) {
+            currentTarget.x = canvas.width-150-seededRandom()*100; currentTarget.y = seededRandom()*(canvas.height-150); safe = true;
+            for(let w of currentWalls) if(isColliding({x:currentTarget.x, y:currentTarget.y, size:currentTarget.size}, w)) safe = false;
+        }
+    }
+
+    function startLevel(keepLayout = false) {
+        if (!keepLayout) generateLayout(level);
+        player.x = 80; player.y = 80; bladder = 0; gameOver = false; isPaused = false;
+        msg.style.display = "none";
+        pauseOverlay.style.display = "none";
+        lvlText.innerText = level; scoreText.innerText = totalScore;
+        livesText.innerText = "❤️".repeat(Math.max(0, lives));
+        if (audioStarted) { clearTimeout(musicLoop); playMusic(); }
+        requestAnimationFrame(gameLoop);
+    }
+
+    window.addEventListener("keydown", e => {
+        if (e.code === "KeyP" && !gameOver) { togglePause(); }
+        keys[e.code] = true;
+    });
+    window.addEventListener("keyup", e => keys[e.code] = false);
+
+    function togglePause() {
+        isPaused = !isPaused;
+        if (isPaused) { pauseOverlay.style.display = "flex"; clearTimeout(musicLoop); }
+        else { pauseOverlay.style.display = "none"; playMusic(); requestAnimationFrame(gameLoop); }
+    }
+
+    function isColliding(a, b) {
+        let bw = b.w || b.size; let bh = b.h || (b.size * 1.5);
+        return a.x < b.x + bw && a.x + a.size > b.x && a.y < b.y + bh && a.y + a.size > b.y;
+    }
+
+    function showStatusMessage(text, type = "fail", earned = 0) {
+        gameOver = true;
+        clearTimeout(musicLoop);
+        msg.style.display = "block";
+        
+        if (type === "goal") {
+            soundFX.goal();
+            msg.innerHTML = text + `<br><span style="font-size:24px; color:#ffeb3b;">+${earned} PUAN</span>`;
+            msg.className = "pos-msg";
+            setTimeout(() => {
+                if (level % 5 === 0) {
+                    soundFX.life();
+                    lives++;
+                    msg.innerHTML = "MUHTEŞEM SERİ!<br><span style='color:#ff4757'>+1 EKSTRA CAN!</span>";
+                    setTimeout(() => { level++; startLevel(false); }, 1200);
+                } else { level++; startLevel(false); }
+            }, 1000);
+        } else {
+            if (lives > 1) soundFX.hit(); else soundFX.fail();
+            lives--;
+            livesText.innerText = "❤️".repeat(Math.max(0, lives));
+            if (lives <= 0) {
+                const topScores = saveAndGetTopScores(totalScore);
+                let lbHTML = `<div id="leaderboard"><strong>EFSANELER LİSTESİ:</strong><br>`;
+                topScores.forEach((s, i) => {
+                    const isCurrent = (s.score === totalScore && s.name === playerName) ? "current-p" : "";
+                    lbHTML += `<div class="lb-entry ${isCurrent}"><span class="lb-rank">${i+1}.</span><span class="lb-name">${s.name}</span><span class="lb-score">${s.score}</span></div>`;
+                });
+                lbHTML += `</div>`;
+                msg.innerHTML = "OYUN BİTTİ!<br><span style='font-size:16px; color:white;'>${totalScore} PUAN YAPILDI.</span>" + lbHTML;
+                msg.style.fontSize = "30px";
+                setTimeout(() => { level = 1; totalScore = 0; lives = 3; msg.style.fontSize = "40px"; startLevel(false); }, 8000);
+            } else {
+                msg.innerHTML = text + `<br><span style='font-size:18px; color:white;'>${lives} CANIN KALDI.</span>`;
+                setTimeout(() => startLevel(true), 1500);
+            }
+        }
+    }
+
+    function gameLoop() {
+        if (gameOver || isPaused) return;
+        let spr = keys['ShiftLeft'] || keys['ShiftRight'];
+        let spd = spr ? 13 : player.speed;
+        let drn = (spr ? 0.38 : 0.075) + (level * 0.035);
+
+        let nX = player.x, nY = player.y;
+        if (keys['ArrowUp']) nY -= spd; if (keys['ArrowDown']) nY += spd;
+        if (keys['ArrowLeft']) nX -= spd; if (keys['ArrowRight']) nX += spd;
+
+        if (nX < 0 || nX + player.size > canvas.width || nY < 0 || nY + player.size > canvas.height) { showStatusMessage("TACA ÇIKTI!"); return; }
+        for (let w of currentWalls) if (isColliding({x:nX, y:nY, size:player.size}, w)) { showStatusMessage("DUVAR DİBİNE<br>BIRAKTIN!"); return; }
+        for (let d of currentDefenders) {
+            d.currentY += d.speedY;
+            if (d.currentY < 0 || d.currentY + d.size*1.5 > canvas.height) d.speedY *= -1;
+            if (isColliding({x:nX, y:nY, size:player.size}, {x:d.x, y:d.currentY, size:d.size})) { showStatusMessage("ALTINA<br>BIRAKTIN!"); return; }
+        }
+
+        player.x = nX; player.y = nY; bladder += drn;
+        bladderFill.style.width = Math.min(bladder, 100) + "%";
+        if (bladder >= 100) { showStatusMessage("KOL GİBİ<br>BIRAKTIN!"); return; }
+
+        if (isColliding(player, {x:currentTarget.x, y:currentTarget.y, size:currentTarget.size})) {
+            let earned = 1000 + Math.floor((100-bladder)*45);
+            totalScore += earned; 
+            showStatusMessage("YENİ POZİSYON!", "goal", earned);
+            return;
+        }
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        currentWalls.forEach(w => {
+            ctx.beginPath(); ctx.roundRect(w.x, w.y, w.w, w.h, w.r);
+            ctx.fillStyle = "#222"; ctx.fill(); ctx.strokeStyle = "#444"; ctx.lineWidth = 3; ctx.stroke();
+        });
+        currentDefenders.forEach(d => {
+            ctx.beginPath(); ctx.roundRect(d.x, d.currentY, d.size, d.size*1.5, d.size/2);
+            ctx.fillStyle = "#ff0000"; ctx.fill(); ctx.strokeStyle = "#ffffff"; ctx.stroke();
+        });
+        
+        ctx.save(); ctx.shadowBlur = 25; ctx.shadowColor = "#00ff00";
+        ctx.beginPath(); ctx.roundRect(currentTarget.x, currentTarget.y, currentTarget.size, currentTarget.size, 20);
+        ctx.fillStyle = "#2ecc71"; ctx.fill(); ctx.strokeStyle = "#ffffff"; ctx.stroke();
+        ctx.fillStyle = "white"; ctx.font = "bold 20px Arial"; ctx.fillText("WC", currentTarget.x+13, currentTarget.y+38); ctx.restore();
+
+        ctx.save(); ctx.translate(player.x+player.size/2, player.y+player.size/2);
+        if (bladder > 85) ctx.translate((Math.random()-0.5)*5, (Math.random()-0.5)*5);
+        ctx.fillStyle = `rgb(255, ${255*(1-bladder/100)}, ${255*(1-bladder/100)})`;
+        ctx.beginPath(); ctx.arc(0,0,player.size/2,0,Math.PI*2); ctx.fill(); ctx.restore();
+
+        requestAnimationFrame(gameLoop);
+    }
+    startLevel();
+};
+</script>
+</body>
+</html>
